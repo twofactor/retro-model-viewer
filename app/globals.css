@@ -1,0 +1,9 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* Base layout; app/viewer-ui.css sets the rest for the ISO viewer. */
+html,
+body {
+  height: 100%;
+}
