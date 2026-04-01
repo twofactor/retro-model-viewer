@@ -311,24 +311,31 @@ function updateModelMaterials() {
     currentModel.traverse((c) => {
       if ((c as THREE.Mesh).isMesh && (c as THREE.Mesh).material) {
         const mesh = c as THREE.Mesh;
-        const oldMat = mesh.material as THREE.MeshStandardMaterial;
-        const newMat = getMaterialForMode({
-          color: oldMat.color,
-          map: oldMat.map,
-          side: oldMat.side,
-          transparent: oldMat.transparent,
-          opacity: oldMat.opacity,
-          alphaTest: oldMat.alphaTest,
-          emissive: oldMat.emissive,
-          emissiveMap: oldMat.emissiveMap,
-          emissiveIntensity: oldMat.emissiveIntensity,
-        });
 
-        if ((oldMat as any).clippingPlanes) {
-          (newMat as any).clippingPlanes = (oldMat as any).clippingPlanes;
+        const processOne = (oldMat: THREE.Material) => {
+          const m = oldMat as THREE.MeshStandardMaterial;
+          const newMat = getMaterialForMode({
+            color: m.color ?? new THREE.Color(0xffffff),
+            map: m.map ?? null,
+            side: m.side ?? THREE.FrontSide,
+            transparent: m.transparent ?? false,
+            opacity: m.opacity ?? 1,
+            alphaTest: m.alphaTest ?? 0,
+            emissive: m.emissive ?? new THREE.Color(0x000000),
+            emissiveMap: m.emissiveMap ?? null,
+            emissiveIntensity: m.emissiveIntensity ?? 1,
+          });
+          if ((oldMat as any).clippingPlanes) {
+            (newMat as any).clippingPlanes = (oldMat as any).clippingPlanes;
+          }
+          return newMat;
+        };
+
+        if (Array.isArray(mesh.material)) {
+          mesh.material = mesh.material.map((mat) => processOne(mat));
+        } else {
+          mesh.material = processOne(mesh.material);
         }
-
-        mesh.material = newMat;
       }
     });
   }
@@ -526,22 +533,87 @@ function handleFiles(files: FileList) {
   if (files.length === 0) return;
   const loadingEl = document.getElementById("loading")!;
   loadingEl.style.display = "block";
+  loadingEl.innerText = "LOADING...";
   Object.values(assetMap).forEach((url) => URL.revokeObjectURL(url));
   assetMap = {};
-  let mainFile: string | null = null;
+  const gltfCandidates: { name: string; ext: string }[] = [];
   for (let i = 0; i < files.length; i++) {
     const file = files[i];
-    const ext = file.name.split(".").pop()?.toLowerCase();
+    const ext = file.name.split(".").pop()?.toLowerCase() || "";
     const blobUrl = URL.createObjectURL(file);
     assetMap[file.name] = blobUrl;
-    if (ext === "gltf" || ext === "glb") mainFile = file.name;
+    if (ext === "gltf" || ext === "glb") {
+      gltfCandidates.push({ name: file.name, ext });
+    }
   }
-  if (!mainFile) {
+  if (gltfCandidates.length === 0) {
     loadingEl.style.display = "none";
     alert("No .gltf or .glb file found in selection.");
     return;
   }
-  loadModel(assetMap[mainFile]);
+  // Prefer .glb when multiple mesh files are present (e.g. textures + gltf + glb).
+  const preferred = gltfCandidates.find((c) => c.ext === "glb") ?? gltfCandidates[0];
+  loadModel(assetMap[preferred.name]);
+}
+
+function replaceMeshMaterial(mesh: THREE.Mesh) {
+  mesh.castShadow = true;
+  mesh.receiveShadow = true;
+
+  const applyOne = (oldMat: THREE.Material) => {
+    const m = oldMat as THREE.MeshStandardMaterial;
+    const newMat = getMaterialForMode({
+      color: m.color ?? new THREE.Color(0xffffff),
+      map: m.map ?? null,
+      side: m.side ?? THREE.FrontSide,
+      transparent: m.transparent ?? false,
+      opacity: m.opacity ?? 1,
+      alphaTest: m.alphaTest ?? 0,
+      emissive: m.emissive ?? new THREE.Color(0x000000),
+      emissiveMap: m.emissiveMap ?? null,
+      emissiveIntensity: m.emissiveIntensity ?? 1,
+    });
+    const oldSide = m.side ?? THREE.FrontSide;
+    if (newMat.alphaTest > 0 || oldSide === THREE.DoubleSide) {
+      newMat.side = THREE.DoubleSide;
+    }
+    return newMat;
+  };
+
+  if (Array.isArray(mesh.material)) {
+    mesh.material = mesh.material.map((mat) => applyOne(mat));
+  } else {
+    mesh.material = applyOne(mesh.material);
+  }
+
+  if (!mesh.geometry.attributes.normal) mesh.geometry.computeVertexNormals();
+}
+
+/** Keep DOM controls in sync with the new scene graph (fixes stale scale/rotation after swapping GLBs). */
+function syncUiAfterModelLoad() {
+  isSpinning = false;
+  if (!currentModel) return;
+
+  const sx = currentModel.scale.x;
+  const scaleSlider = document.getElementById("scale-slider") as HTMLInputElement;
+  const scaleInput = document.getElementById("scale-input") as HTMLInputElement;
+  if (scaleSlider) scaleSlider.value = String(sx);
+  if (scaleInput) scaleInput.value = sx.toFixed(2);
+
+  const rotSlider = document.getElementById("rotate-slider") as HTMLInputElement;
+  if (rotSlider) rotSlider.value = String(currentModel.rotation.y);
+
+  updatePositionUI();
+
+  const startSel = document.getElementById("start-orientation") as HTMLSelectElement;
+  if (startSel) {
+    currentOrientationIndex = parseInt(startSel.value, 10);
+    const label = document.getElementById("orientation-label");
+    if (label) {
+      const o = orientations[currentOrientationIndex];
+      label.innerText = o.charAt(0).toUpperCase() + o.slice(1);
+    }
+  }
 }
 
 function loadModel(url: string) {
@@ -555,29 +627,7 @@ function loadModel(url: string) {
       const root = gltf.scene;
       root.traverse((child) => {
         if ((child as THREE.Mesh).isMesh) {
-          const mesh = child as THREE.Mesh;
-          mesh.castShadow = true;
-          mesh.receiveShadow = true;
-          const oldMat = mesh.material as THREE.MeshStandardMaterial;
-
-          const newMat = getMaterialForMode({
-            color: oldMat.color,
-            map: oldMat.map,
-            side: oldMat.side,
-            transparent: oldMat.transparent,
-            opacity: oldMat.opacity,
-            alphaTest: oldMat.alphaTest,
-            emissive: oldMat.emissive,
-            emissiveMap: oldMat.emissiveMap,
-            emissiveIntensity: oldMat.emissiveIntensity,
-          });
-
-          if (newMat.alphaTest > 0 || oldMat.side === THREE.DoubleSide) {
-            newMat.side = THREE.DoubleSide;
-          }
-
-          mesh.material = newMat;
-          if (!mesh.geometry.attributes.normal) mesh.geometry.computeVertexNormals();
+          replaceMeshMaterial(child as THREE.Mesh);
         }
       });
       currentModel = new THREE.Group();
@@ -589,11 +639,14 @@ function loadModel(url: string) {
       const box = new THREE.Box3().setFromObject(currentModel);
       const size = box.getSize(new THREE.Vector3());
       if (size.y > 10 || size.y < 0.5) fitToFloor();
+      syncUiAfterModelLoad();
     },
     undefined,
     (error) => {
       console.error(error);
-      document.getElementById("loading")!.innerText = "ERROR";
+      const loadingEl = document.getElementById("loading")!;
+      loadingEl.innerText = "ERROR";
+      loadingEl.style.display = "block";
     }
   );
 }
